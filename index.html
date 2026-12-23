@@ -502,9 +502,54 @@
       .sheet-body { padding: 0 !important; overflow: visible !important; }
       .doc-paper { box-shadow: none !important; padding: 8mm 10mm !important; font-size: 11pt !important; }
     }
-  </style>
+  
+  /* Intelligent Photo Quick Registration Card */
+  .quick-card {
+    margin-top: 10px;
+    padding: 12px 13px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .quick-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .quick-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .quick-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .quick-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .quick-date {
+    padding: 5px 8px;
+    font-size: 12.5px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
 
+</style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <style>
   #auth-overlay {
     position: fixed; inset: 0; z-index: 9999;
@@ -560,6 +605,35 @@
   #cloud-badge.err .dot { background:#ef4444; }
   @media (max-width: 760px) { #cloud-badge { bottom: 78px; right: 10px; } }
 </style>
+
+<style>
+  .ocr-status {
+    margin-top: 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ocr-raw {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: pre-wrap;
+    background: var(--bg);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 8px;
+    max-height: 110px;
+    overflow: auto;
+  }
+</style>
+
 </head>
 <body>
 <div class="app">
@@ -607,6 +681,7 @@
   </nav>
 
   <main class="main" id="viewRoot"></main>
+
 </div>
 
 <div id="modalRoot"></div>
@@ -1582,12 +1657,77 @@
     reader.readAsDataURL(file);
   }
 
-  function openClientModal(existing) {
+  
+  async function runCardOcr(dataUrl) {
+    const stBox = document.getElementById('ocrStatus');
+    const stTxt = document.getElementById('ocrStatusText');
+    const rawBox = document.getElementById('ocrRaw');
+    if (!stBox || !stTxt) return;
+    if (typeof Tesseract === 'undefined') {
+      stBox.classList.remove('hidden');
+      stTxt.textContent = 'OCR 엔진을 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.';
+      return;
+    }
+    stBox.classList.remove('hidden');
+    stTxt.textContent = '사진에서 글자 읽는 중... (첫 실행은 한국어 모델 로딩으로 10~20초 걸릴 수 있어요)';
+    try {
+      const result = await Tesseract.recognize(dataUrl, 'kor+eng', {
+        logger: m => {
+          if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+            stTxt.textContent = '사진에서 글자 읽는 중... ' + Math.round(m.progress * 100) + '%';
+          } else if (m.status === 'loading language traineddata') {
+            stTxt.textContent = '한국어 인식 모델 불러오는 중...';
+          }
+        }
+      });
+      const text = (result && result.data && result.data.text ? result.data.text : '').trim();
+      if (!text) {
+        stTxt.textContent = '글자를 찾지 못했어요. 밝은 곳에서 다시 찍어 올려 보세요.';
+        return;
+      }
+      if (rawBox) {
+        rawBox.textContent = text;
+        rawBox.classList.remove('hidden');
+      }
+      // Parse only what is actually detected
+      const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+      const emailM = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+      const mobileM = text.match(/01[016789][\s.-]?\d{3,4}[\s.-]?\d{4}/);
+      const bizM = text.match(/\d{3}[\s-]?\d{2}[\s-]?\d{5}/);
+      const telM = text.match(/0\d{1,2}[\s.-]?\d{3,4}[\s.-]?\d{4}/);
+      const addrLine = lines.find(l => /(서울|경기|부산|인천|대구|대전|광주|울산|세종|강원|충북|충남|전북|전남|경북|경남|제주).{2,}|대로|번길|\d+층/.test(l)) || '';
+
+      const setIfEmpty = (id, val) => {
+        const el = document.getElementById(id);
+        if (el && val && !el.value.trim()) el.value = val;
+      };
+      if (emailM) setIfEmpty('cEmail', emailM[0].trim());
+      if (mobileM) setIfEmpty('cPhone', mobileM[0].replace(/\s+/g, '').replace(/\./g, '-'));
+      else if (telM) setIfEmpty('cPhone', telM[0].replace(/\s+/g, '').replace(/\./g, '-'));
+      if (bizM) setIfEmpty('cBizNo', bizM[0].replace(/\s+/g, ''));
+
+      // Guess company / name only from obvious lines (user reviews before saving)
+      const compLine = lines.find(l => /(주식회사|\(주\)|㈜|법인|컨설팅|엔지니어링|컴퍼니|상사|라이프|클리닉|바이오|테크)/.test(l) && l.length <= 36) || '';
+      if (compLine) setIfEmpty('cCompany', compLine);
+      const ceoLine = lines.find(l => /(대표|팀장|이사|본부장|지점장|실장|과장|차장|부장)/.test(l) && l.length <= 24) || '';
+      if (ceoLine) setIfEmpty('cCeo', ceoLine);
+
+      const memoEl = document.getElementById('cInitMemo');
+      if (memoEl && addrLine && !memoEl.value.includes(addrLine)) {
+        memoEl.value = (memoEl.value ? memoEl.value + '\n' : '') + '주소(자동인식): ' + addrLine;
+      }
+      stTxt.textContent = '✓ 글자 자동 읽기 완료! (빈칸에 채웠으니 오타만 확인 후 저장하세요)';
+    } catch (err) {
+      stTxt.textContent = '인식 중 오류가 났어요: ' + (err && err.message ? err.message : '알 수 없는 오류');
+    }
+  }
+
+function openClientModal(existing) {
     const c = existing || {
       id: uid('cli'), company: '', bizNo: '', ceo: '', phone: '', email: '',
-      industry: '', address: '', source: '지인 소개', stage: '신규 문의',
-      sentiment: '긍정', shareholders: '', interests: ['정관정비'],
-      feeMan: '', nextContact: addDays(todayStr(), 3), photo: '', memos: []
+      industry: '', address: '', source: '', stage: '',
+      sentiment: '', shareholders: '', interests: [],
+      feeMan: '', nextContact: '', discoveredAt: '', photo: '', memos: []
     };
     let currentPhoto = c.photo || '';
     const isNew = !existing;
@@ -1608,12 +1748,44 @@
               </label>
             </div>
             <img id="cPhotoPreview" class="photo-preview ${currentPhoto ? '' : 'hidden'}" src="${currentPhoto}" alt="명함/사업자등록증 미리보기">
-            <div class="card-note">여기에 사진을 첨부해 보관할 수 있어요. <strong>자동 글자 인식 등록</strong>은 아래 버튼으로 채팅에 사진을 올려 주시면 제가 바로 읽어서 입력해 드려요!</div>
-            <a class="btn sm" href="prompt:채팅에 올린 명함 또는 사업자등록증 사진을 읽어서 한화피플라이프 CRM에 고객으로 자동 등록해 줘.">채팅으로 사진 인식 등록 맡기기</a>
+            <div id="ocrStatus" class="ocr-status hidden">
+              <span id="ocrStatusText">글자 인식 준비 중...</span>
+            </div>
+            <pre id="ocrRaw" class="ocr-raw hidden"></pre>
+            <div id="photoQuickCard" class="quick-card ${currentPhoto ? '' : 'hidden'}">
+              <div class="quick-card-head">
+                <span>빠른 등록 확인</span>
+                <span style="font-size:11.5px;font-weight:500;color:var(--muted)">선택한 값만 저장돼요</span>
+              </div>
+              <div class="quick-row">
+                <div class="quick-label">발굴일</div>
+                <div class="quick-chips">
+                  <button type="button" class="chip" data-qdisc="today">오늘</button>
+                  <button type="button" class="chip" data-qdisc="yesterday">어제</button>
+                  <input type="date" id="cDiscovered" class="quick-date" value="${esc(c.discoveredAt || '')}">
+                </div>
+              </div>
+              <div class="quick-row">
+                <div class="quick-label">상담 반응</div>
+                <div class="quick-chips">
+                  ${SENTIMENTS.map(st => `<button type="button" class="chip ${c.sentiment === st.key ? 'active' : ''}" data-qsent="${esc(st.key)}">${esc(st.key)}</button>`).join('')}
+                </div>
+              </div>
+              <div class="quick-row">
+                <div class="quick-label">2차 예정일</div>
+                <div class="quick-chips">
+                  <button type="button" class="chip" data-qnext="1">내일</button>
+                  <button type="button" class="chip" data-qnext="3">3일 뒤</button>
+                  <button type="button" class="chip" data-qnext="7">1주 뒤</button>
+                  <button type="button" class="chip" data-qnext="clear">미정</button>
+                </div>
+              </div>
+            </div>
+            <div class="card-note">사진을 올리면 <strong>사진 보관 + 한국어·영어 글자 자동 읽기(OCR)</strong>가 바로 진행돼요. 인식된 글자는 오타가 있을 수 있으니 저장 전에 한 번 확인해 주세요!</div>
           </div>
 
           <div class="grid-2">
-            <div class="field"><label>회사명 *</label><input class="input" id="cCompany" value="${esc(c.company)}" placeholder="예: ㈜한화컨설팅"></div>
+            <div class="field"><label>회사명 (사진 첨부 시 생략 가능)</label><input class="input" id="cCompany" value="${esc(c.company)}" placeholder="예: ㈜한화컨설팅"></div>
             <div class="field"><label>대표자(임원)</label><input class="input" id="cCeo" value="${esc(c.ceo)}" placeholder="홍길동"></div>
           </div>
           <div class="grid-2">
@@ -1627,15 +1799,15 @@
           <div class="field"><label>임원·주주 구성 / 지분율</label><input class="input" id="cShareholders" value="${esc(c.shareholders)}" placeholder="예: 대표(임원) 70% · 배우자 30%"></div>
           <div class="grid-2">
             <div class="field"><label>진행 단계</label>
-              <select class="select" id="cStage">${STAGES.map(s => `<option ${c.stage === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+              <select class="select" id="cStage"><option value="" ${!c.stage ? 'selected' : ''}>선택 안 함</option>${STAGES.map(s => `<option ${c.stage === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
             </div>
             <div class="field"><label>상담 반응(성향)</label>
-              <select class="select" id="cSent">${SENTIMENTS.map(s => `<option ${c.sentiment === s.key ? 'selected' : ''}>${esc(s.key)}</option>`).join('')}</select>
+              <select class="select" id="cSent"><option value="" ${!c.sentiment ? 'selected' : ''}>선택 안 함</option>${SENTIMENTS.map(s => `<option ${c.sentiment === s.key ? 'selected' : ''}>${esc(s.key)}</option>`).join('')}</select>
             </div>
           </div>
           <div class="grid-3">
             <div class="field"><label>유입경로</label>
-              <select class="select" id="cSource">${SOURCES.map(s => `<option ${c.source === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+              <select class="select" id="cSource"><option value="" ${!c.source ? 'selected' : ''}>선택 안 함</option>${SOURCES.map(s => `<option ${c.source === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
             </div>
             <div class="field"><label>예상 자문료(만)</label><input class="input" type="number" id="cFee" value="${esc(c.feeMan)}" placeholder="500"></div>
             <div class="field"><label>다음 연락일</label><input class="input" type="date" id="cNext" value="${esc(c.nextContact || '')}"></div>
@@ -1672,11 +1844,45 @@
         const img = document.getElementById('cPhotoPreview');
         img.src = dataUrl;
         img.classList.remove('hidden');
+        const qc = document.getElementById('photoQuickCard');
+        if (qc) qc.classList.remove('hidden');
+        runCardOcr(dataUrl);
       });
     };
+    // Bind quick registration card chips
+    document.querySelectorAll('[data-qdisc]').forEach(b => {
+      b.onclick = () => {
+        const val = b.dataset.qdisc === 'today' ? todayStr() : addDays(todayStr(), -1);
+        document.getElementById('cDiscovered').value = val;
+        document.querySelectorAll('[data-qdisc]').forEach(x => x.classList.toggle('active', x === b));
+      };
+    });
+    document.querySelectorAll('[data-qsent]').forEach(b => {
+      b.onclick = () => {
+        document.getElementById('cSent').value = b.dataset.qsent;
+        document.querySelectorAll('[data-qsent]').forEach(x => x.classList.toggle('active', x === b));
+      };
+    });
+    document.getElementById('cSent').onchange = (ev) => {
+      document.querySelectorAll('[data-qsent]').forEach(x => x.classList.toggle('active', x.dataset.qsent === ev.target.value));
+    };
+    document.querySelectorAll('[data-qnext]').forEach(b => {
+      b.onclick = () => {
+        const v = b.dataset.qnext === 'clear' ? '' : addDays(todayStr(), Number(b.dataset.qnext));
+        document.getElementById('cNext').value = v;
+        document.querySelectorAll('[data-qnext]').forEach(x => x.classList.toggle('active', x === b));
+      };
+    });
     document.getElementById('mSave').onclick = () => {
-      const company = document.getElementById('cCompany').value.trim();
-      if (!company) { toast('회사명을 입력해 주세요.'); return; }
+      let company = document.getElementById('cCompany').value.trim();
+      if (!company) {
+        if (currentPhoto) {
+          company = '명함 사진 등록 (확인 전)';
+        } else {
+          toast('회사명을 입력하거나 사진을 올려 주세요.');
+          return;
+        }
+      }
       const interests = [...document.querySelectorAll('#cInterests .chip.active')].map(b => b.dataset.int);
       const memos = [...(c.memos || [])];
       if (isNew) {
@@ -1697,6 +1903,7 @@
         source: document.getElementById('cSource').value,
         feeMan: Number(document.getElementById('cFee').value) || 0,
         nextContact: document.getElementById('cNext').value,
+        discoveredAt: (document.getElementById('cDiscovered') ? document.getElementById('cDiscovered').value : (c.discoveredAt || '')),
         interests,
         photo: currentPhoto,
         memos,
@@ -2668,5 +2875,6 @@
   });
 })();
 </script>
+
 </body>
 </html>
