@@ -2273,175 +2273,7 @@
     const r = LS.get('crm:cretop:' + id, null);
     if (!r) return;
     const docHtml = buildCretopDocHtml(r);
-    const fullExport = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${esc(r.company)} 세무재무 검토 보고서</title><style>body{font-family:'Malgun Gothic',serif;margin:0;padding:24px;color:#111;background:#fff}.doc-paper{max-width:740px;margin:0 auto;line-height:1.65;font-size:13.5px}.doc-brand{text-align:center;font-size:23px;font-weight:700;letter-spacing:.28em;padding-bottom:12px;border-bottom:2px solid #111;margin-bottom:14px}.doc-meta{display:grid;grid-template-columns:56px 1fr;gap:4px 10px;margin-bottom:14px}.doc-meta .dk{font-weight:600;letter-spacing:.16em}.doc-h1{font-weight:700;margin:16px 0 6px;font-size:14px}.doc-h2{font-weight:700;margin:11px 0 4px;font-size:13.5px;padding-left:8px}.doc-p{margin:4px 0;padding-left:16px;white-space:pre-wrap}.doc-unit{text-align:right;font-size:12px;color:#444;margin:6px 0 3px}.doc-table{width:100%;border-collapse:collapse;margin-bottom:10px;font-size:12.5px}.doc-table th,.doc-table td{border:1px solid #333;padding:5px 7px;text-align:right}.doc-table th{background:#f5f5f5;text-align:center}.doc-table td:first-child{text-align:center;font-weight:600}.doc-foot-brand{text-align:center;font-size:18px;font-weight:700;letter-spacing:.28em;margin:18px 0 10px}.doc-foot{margin-top:20px;padding-top:12px;border-top:1.5px solid #111;font-size:12px;color:#333}</style></head><body>${docHtml}
-<div id="auth-overlay">
-  <div class="auth-card">
-    <div class="auth-logos">
-      <img class="logo-light" src="" alt="Hanwha">
-      <img class="logo-dark" src="" alt="Hanwha">
-    </div>
-    <h1 class="auth-title">CEO클리닉 개인 CRM</h1>
-    <p class="auth-sub">한화피플라이프 중앙사업단 전용<br>클라우드 동기화 로그인 (Supabase 무료 서버)</p>
-    <div class="auth-field">
-      <label for="auth-email">이메일</label>
-      <input id="auth-email" type="email" autocomplete="email" placeholder="ohki7801@gmail.com" value="ohki7801@gmail.com">
-    </div>
-    <div class="auth-field">
-      <label for="auth-pw">비밀번호</label>
-      <input id="auth-pw" type="password" autocomplete="current-password" placeholder="비밀번호 입력">
-    </div>
-    <button id="auth-login-btn" class="auth-btn" type="button">로그인</button>
-    <button id="auth-signup-btn" class="auth-btn secondary" type="button">처음 사용 (이메일로 계정 만들기)</button>
-    <div id="auth-msg" class="auth-msg"></div>
-  </div>
-</div>
-<button id="cloud-badge" class="hidden" type="button" title="클릭하면 동기화 / 로그아웃 메뉴">
-  <span class="dot"></span><span id="cloud-badge-text">클라우드 동기화됨</span>
-</button>
-<script>
-(function() {
-  const SB_URL = 'https://ytzlduovryjjibjcldml.supabase.co';
-  const SB_KEY = 'sb_publishable_suk7A0IY74-dHKDCunXaIw_IOwTEfeX';
-  const sb = window.supabase.createClient(SB_URL, SB_KEY);
-  const overlay = document.getElementById('auth-overlay');
-  const badge = document.getElementById('cloud-badge');
-  const badgeText = document.getElementById('cloud-badge-text');
-  const msgEl = document.getElementById('auth-msg');
-  const emailEl = document.getElementById('auth-email');
-  const pwEl = document.getElementById('auth-pw');
-
-  const _origSet = localStorage.setItem.bind(localStorage);
-  const _origRemove = localStorage.removeItem.bind(localStorage);
-  let currentUser = null;
-  let hydrating = false;
-
-  function setStatus(state, label) {
-    badge.className = state === 'hidden' ? 'hidden' : (state === 'ok' ? '' : state);
-    if (label) badgeText.textContent = label;
-  }
-
-  async function upsertKey(k, v) {
-    if (!currentUser || !k.startsWith('crm:')) return;
-    setStatus('syncing', '저장 중...');
-    try {
-      const { error: delErr } = await sb.from('crm_kv').delete().eq('user_id', currentUser.id).eq('key', k);
-      if (delErr) throw delErr;
-      const { error: insErr } = await sb.from('crm_kv').insert({ user_id: currentUser.id, key: k, value: String(v) });
-      if (insErr) throw insErr;
-      setStatus('ok', '클라우드 동기화됨');
-    } catch (e) {
-      console.error('Supabase sync error:', e);
-      setStatus('err', '동기화 재시도 필요');
-    }
-  }
-
-  async function deleteKey(k) {
-    if (!currentUser || !k.startsWith('crm:')) return;
-    setStatus('syncing', '삭제 중...');
-    try {
-      const { error } = await sb.from('crm_kv').delete().eq('user_id', currentUser.id).eq('key', k);
-      if (error) throw error;
-      setStatus('ok', '클라우드 동기화됨');
-    } catch (e) {
-      console.error('Supabase delete error:', e);
-      setStatus('err', '삭제 오류');
-    }
-  }
-
-  localStorage.setItem = function(k, v) {
-    _origSet(k, v);
-    if (!hydrating && currentUser && k.startsWith('crm:')) upsertKey(k, v);
-  };
-  localStorage.removeItem = function(k) {
-    _origRemove(k);
-    if (!hydrating && currentUser && k.startsWith('crm:')) deleteKey(k);
-  };
-
-  async function pullAllFromCloud() {
-    setStatus('syncing', '불러오는 중...');
-    const { data, error } = await sb.from('crm_kv').select('key, value').eq('user_id', currentUser.id);
-    if (error) {
-      console.error(error);
-      setStatus('err', '불러오기 실패');
-      return;
-    }
-    hydrating = true;
-    try {
-      if (data && data.length > 0) {
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith('crm:')) _origRemove(k);
-        }
-        for (const row of data) _origSet(row.key, row.value);
-      } else {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith('crm:')) await upsertKey(k, localStorage.getItem(k));
-        }
-      }
-    } finally {
-      hydrating = false;
-    }
-    setStatus('ok', '클라우드 동기화됨');
-    if (typeof window.render === 'function') window.render();
-    else window.dispatchEvent(new Event('storage'));
-  }
-
-  async function onSignedIn(user) {
-    currentUser = user;
-    overlay.classList.add('hidden');
-    badge.classList.remove('hidden');
-    await pullAllFromCloud();
-  }
-
-  document.getElementById('auth-login-btn').addEventListener('click', async () => {
-    msgEl.className = 'auth-msg';
-    msgEl.textContent = '로그인 중...';
-    const { data, error } = await sb.auth.signInWithPassword({
-      email: emailEl.value.trim(), password: pwEl.value
-    });
-    if (error) { msgEl.textContent = '로그인 실패: ' + error.message; return; }
-    msgEl.textContent = '';
-    onSignedIn(data.user);
-  });
-
-  document.getElementById('auth-signup-btn').addEventListener('click', async () => {
-    msgEl.className = 'auth-msg';
-    if (pwEl.value.length < 6) { msgEl.textContent = '비밀번호는 6자 이상으로 입력해 주세요.'; return; }
-    msgEl.textContent = '계정 생성 중...';
-    const { data, error } = await sb.auth.signUp({
-      email: emailEl.value.trim(), password: pwEl.value
-    });
-    if (error) { msgEl.textContent = '가입 실패: ' + error.message; return; }
-    if (data.session) { msgEl.textContent = ''; onSignedIn(data.user); }
-    else {
-      msgEl.className = 'auth-msg ok';
-      msgEl.textContent = '가입 완료! 이메일(' + emailEl.value.trim() + ')로 온 인증 링크를 누른 뒤 로그인해 주세요.';
-    }
-  });
-
-  pwEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') document.getElementById('auth-login-btn').click();
-  });
-
-  badge.addEventListener('click', async () => {
-    const act = confirm('지금 클라우드에서 최신 데이터를 다시 불러올까요?\n(취소를 누르면 로그아웃 여부를 묻습니다.)');
-    if (act) await pullAllFromCloud();
-    else if (confirm('로그아웃할까요?')) {
-      await sb.auth.signOut();
-      currentUser = null;
-      badge.classList.add('hidden');
-      overlay.classList.remove('hidden');
-      pwEl.value = '';
-    }
-  });
-
-  sb.auth.getSession().then(({ data }) => {
-    if (data && data.session && data.session.user) onSignedIn(data.session.user);
-  });
-})();
-</script>
-</body></html>`;
+    const fullExport = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${esc(r.company)} 세무재무 검토 보고서</title><style>body{font-family:'Malgun Gothic',serif;margin:0;padding:24px;color:#111;background:#fff}.doc-paper{max-width:740px;margin:0 auto;line-height:1.65;font-size:13.5px}.doc-brand{text-align:center;font-size:23px;font-weight:700;letter-spacing:.28em;padding-bottom:12px;border-bottom:2px solid #111;margin-bottom:14px}.doc-meta{display:grid;grid-template-columns:56px 1fr;gap:4px 10px;margin-bottom:14px}.doc-meta .dk{font-weight:600;letter-spacing:.16em}.doc-h1{font-weight:700;margin:16px 0 6px;font-size:14px}.doc-h2{font-weight:700;margin:11px 0 4px;font-size:13.5px;padding-left:8px}.doc-p{margin:4px 0;padding-left:16px;white-space:pre-wrap}.doc-unit{text-align:right;font-size:12px;color:#444;margin:6px 0 3px}.doc-table{width:100%;border-collapse:collapse;margin-bottom:10px;font-size:12.5px}.doc-table th,.doc-table td{border:1px solid #333;padding:5px 7px;text-align:right}.doc-table th{background:#f5f5f5;text-align:center}.doc-table td:first-child{text-align:center;font-weight:600}.doc-foot-brand{text-align:center;font-size:18px;font-weight:700;letter-spacing:.28em;margin:18px 0 10px}.doc-foot{margin-top:20px;padding-top:12px;border-top:1.5px solid #111;font-size:12px;color:#333}</style></head><body>${docHtml}</body></html>`;
     const dlUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(fullExport);
 
     openModal(`
@@ -2666,6 +2498,174 @@
   });
 
   setTab(UI.tab);
+})();
+</script>
+
+<div id="auth-overlay">
+  <div class="auth-card">
+    <div class="auth-logos">
+      <img class="logo-light" src="" alt="Hanwha">
+      <img class="logo-dark" src="" alt="Hanwha">
+    </div>
+    <h1 class="auth-title">CEO클리닉 개인 CRM</h1>
+    <p class="auth-sub">한화피플라이프 중앙사업단 전용<br>클라우드 동기화 로그인 (Supabase 무료 서버)</p>
+    <div class="auth-field">
+      <label for="auth-email">이메일</label>
+      <input id="auth-email" type="email" autocomplete="email" placeholder="ohki7801@gmail.com" value="ohki7801@gmail.com">
+    </div>
+    <div class="auth-field">
+      <label for="auth-pw">비밀번호</label>
+      <input id="auth-pw" type="password" autocomplete="current-password" placeholder="비밀번호 입력">
+    </div>
+    <button id="auth-login-btn" class="auth-btn" type="button">로그인</button>
+    <button id="auth-signup-btn" class="auth-btn secondary" type="button">처음 사용 (이메일로 계정 만들기)</button>
+    <div id="auth-msg" class="auth-msg"></div>
+  </div>
+</div>
+<button id="cloud-badge" class="hidden" type="button" title="클릭하면 동기화 / 로그아웃 메뉴">
+  <span class="dot"></span><span id="cloud-badge-text">클라우드 동기화됨</span>
+</button>
+<script>
+(function() {
+  const SB_URL = 'https://ytzlduovryjjibjcldml.supabase.co';
+  const SB_KEY = 'sb_publishable_suk7A0IY74-dHKDCunXaIw_IOwTEfeX';
+  const sb = window.supabase.createClient(SB_URL, SB_KEY);
+  const overlay = document.getElementById('auth-overlay');
+  const badge = document.getElementById('cloud-badge');
+  const badgeText = document.getElementById('cloud-badge-text');
+  const msgEl = document.getElementById('auth-msg');
+  const emailEl = document.getElementById('auth-email');
+  const pwEl = document.getElementById('auth-pw');
+
+  const _origSet = localStorage.setItem.bind(localStorage);
+  const _origRemove = localStorage.removeItem.bind(localStorage);
+  let currentUser = null;
+  let hydrating = false;
+
+  function setStatus(state, label) {
+    badge.className = state === 'hidden' ? 'hidden' : (state === 'ok' ? '' : state);
+    if (label) badgeText.textContent = label;
+  }
+
+  async function upsertKey(k, v) {
+    if (!currentUser || !k.startsWith('crm:')) return;
+    setStatus('syncing', '저장 중...');
+    try {
+      const { error: delErr } = await sb.from('crm_kv').delete().eq('user_id', currentUser.id).eq('key', k);
+      if (delErr) throw delErr;
+      const { error: insErr } = await sb.from('crm_kv').insert({ user_id: currentUser.id, key: k, value: String(v) });
+      if (insErr) throw insErr;
+      setStatus('ok', '클라우드 동기화됨');
+    } catch (e) {
+      console.error('Supabase sync error:', e);
+      setStatus('err', '동기화 재시도 필요');
+    }
+  }
+
+  async function deleteKey(k) {
+    if (!currentUser || !k.startsWith('crm:')) return;
+    setStatus('syncing', '삭제 중...');
+    try {
+      const { error } = await sb.from('crm_kv').delete().eq('user_id', currentUser.id).eq('key', k);
+      if (error) throw error;
+      setStatus('ok', '클라우드 동기화됨');
+    } catch (e) {
+      console.error('Supabase delete error:', e);
+      setStatus('err', '삭제 오류');
+    }
+  }
+
+  localStorage.setItem = function(k, v) {
+    _origSet(k, v);
+    if (!hydrating && currentUser && k.startsWith('crm:')) upsertKey(k, v);
+  };
+  localStorage.removeItem = function(k) {
+    _origRemove(k);
+    if (!hydrating && currentUser && k.startsWith('crm:')) deleteKey(k);
+  };
+
+  async function pullAllFromCloud() {
+    setStatus('syncing', '불러오는 중...');
+    const { data, error } = await sb.from('crm_kv').select('key, value').eq('user_id', currentUser.id);
+    if (error) {
+      console.error(error);
+      setStatus('err', '불러오기 실패');
+      return;
+    }
+    hydrating = true;
+    try {
+      if (data && data.length > 0) {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('crm:')) _origRemove(k);
+        }
+        for (const row of data) _origSet(row.key, row.value);
+      } else {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('crm:')) await upsertKey(k, localStorage.getItem(k));
+        }
+      }
+    } finally {
+      hydrating = false;
+    }
+    setStatus('ok', '클라우드 동기화됨');
+    if (typeof window.render === 'function') window.render();
+    else window.dispatchEvent(new Event('storage'));
+  }
+
+  async function onSignedIn(user) {
+    currentUser = user;
+    overlay.classList.add('hidden');
+    badge.classList.remove('hidden');
+    await pullAllFromCloud();
+  }
+
+  document.getElementById('auth-login-btn').addEventListener('click', async () => {
+    msgEl.className = 'auth-msg';
+    msgEl.textContent = '로그인 중...';
+    const { data, error } = await sb.auth.signInWithPassword({
+      email: emailEl.value.trim(), password: pwEl.value
+    });
+    if (error) { msgEl.textContent = '로그인 실패: ' + error.message; return; }
+    msgEl.textContent = '';
+    onSignedIn(data.user);
+  });
+
+  document.getElementById('auth-signup-btn').addEventListener('click', async () => {
+    msgEl.className = 'auth-msg';
+    if (pwEl.value.length < 6) { msgEl.textContent = '비밀번호는 6자 이상으로 입력해 주세요.'; return; }
+    msgEl.textContent = '계정 생성 중...';
+    const { data, error } = await sb.auth.signUp({
+      email: emailEl.value.trim(), password: pwEl.value
+    });
+    if (error) { msgEl.textContent = '가입 실패: ' + error.message; return; }
+    if (data.session) { msgEl.textContent = ''; onSignedIn(data.user); }
+    else {
+      msgEl.className = 'auth-msg ok';
+      msgEl.textContent = '가입 완료! 이메일(' + emailEl.value.trim() + ')로 온 인증 링크를 누른 뒤 로그인해 주세요.';
+    }
+  });
+
+  pwEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('auth-login-btn').click();
+  });
+
+  badge.addEventListener('click', async () => {
+    const act = confirm('지금 클라우드에서 최신 데이터를 다시 불러올까요?\n(취소를 누르면 로그아웃 여부를 묻습니다.)');
+    if (act) await pullAllFromCloud();
+    else if (confirm('로그아웃할까요?')) {
+      await sb.auth.signOut();
+      currentUser = null;
+      badge.classList.add('hidden');
+      overlay.classList.remove('hidden');
+      pwEl.value = '';
+    }
+  });
+
+  sb.auth.getSession().then(({ data }) => {
+    if (data && data.session && data.session.user) onSignedIn(data.session.user);
+  });
 })();
 </script>
 </body>
