@@ -607,31 +607,8 @@
 </style>
 
 <style>
-  .ocr-status {
-    margin-top: 8px;
-    padding: 8px 11px;
-    border-radius: 10px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    font-size: 12.5px;
-    color: var(--text);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .ocr-raw {
-    margin-top: 6px;
-    font-size: 11.5px;
-    color: var(--muted);
-    white-space: pre-wrap;
-    background: var(--bg);
-    border: 1px dashed var(--border);
-    border-radius: 8px;
-    padding: 8px;
-    max-height: 110px;
-    overflow: auto;
-  }
+  .ocr-status { margin-top:8px; padding:8px 11px; border-radius:10px; background:var(--bg); border:1px solid var(--border); font-size:12.5px; color:var(--text); display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .ocr-raw { margin-top:6px; font-size:11.5px; color:var(--muted); white-space:pre-wrap; background:var(--bg); border:1px dashed var(--border); border-radius:8px; padding:8px; max-height:110px; overflow:auto; }
 </style>
 
 </head>
@@ -1391,7 +1368,10 @@
         </div>
         <div class="card-note">올려 주신 PDF 양식(일반 현황 · 3개년 실적 · 3개년 재무상태 · 8개 세무·재무 검토 항목 · 결론) 그대로 작성하고, 인쇄·HTML·텍스트로 저장할 수 있어요.</div>
         <div class="grid-2">
-          <a class="btn primary" href="prompt:채팅에 올린 크레탑 PDF나 캡처를 분석해서 한화피플라이프 CRM의 크레탑→세무재무보고서 양식으로 작성해 줘.">채팅으로 크레탑 자료 분석 맡기기</a>
+          <label class="btn primary" style="cursor:pointer;display:inline-flex;align-items:center;justify-content:center;">
+            크레탑 PDF · 사진 올리기
+            <input type="file" accept="application/pdf,image/*" id="cretopFileInput" style="display:none">
+          </label>
           <button class="btn" data-act="load-cretop-sample">양식 예시 1건 채우기</button>
         </div>
       </section>
@@ -1657,7 +1637,6 @@
     reader.readAsDataURL(file);
   }
 
-  
   async function runCardOcr(dataUrl) {
     const stBox = document.getElementById('ocrStatus');
     const stTxt = document.getElementById('ocrStatusText');
@@ -1722,6 +1701,7 @@
     }
   }
 
+
 function openClientModal(existing) {
     const c = existing || {
       id: uid('cli'), company: '', bizNo: '', ceo: '', phone: '', email: '',
@@ -1748,9 +1728,7 @@ function openClientModal(existing) {
               </label>
             </div>
             <img id="cPhotoPreview" class="photo-preview ${currentPhoto ? '' : 'hidden'}" src="${currentPhoto}" alt="명함/사업자등록증 미리보기">
-            <div id="ocrStatus" class="ocr-status hidden">
-              <span id="ocrStatusText">글자 인식 준비 중...</span>
-            </div>
+            <div id="ocrStatus" class="ocr-status hidden"><span id="ocrStatusText">글자 인식 준비 중...</span></div>
             <pre id="ocrRaw" class="ocr-raw hidden"></pre>
             <div id="photoQuickCard" class="quick-card ${currentPhoto ? '' : 'hidden'}">
               <div class="quick-card-head">
@@ -2334,7 +2312,7 @@ function openClientModal(existing) {
     render();
   }
 
-  function openCretopModal(existing) {
+  function openCretopModal(existing, attachedFile) {
     const r = existing ? JSON.parse(JSON.stringify(existing)) : {
       id: uid('ct'),
       issuer: MY_CARD.issuer,
@@ -2347,8 +2325,12 @@ function openClientModal(existing) {
       pl: { sales: ['', '', ''], cogs: ['', '', ''], sga: ['', '', ''], op: ['', '', ''], nonOp: ['', '', ''], interest: ['', '', ''], netInc: ['', '', ''] },
       bs: { assets: ['', '', ''], landBldg: ['', '', ''], liab: ['', '', ''], debt: ['', '', ''], equity: ['', '', ''] },
       checks: CRETOP_DEFAULT_CHECKS.map(x => ({ ...x })),
-      conclusion: ''
+      conclusion: '',
+      sourceFileName: (attachedFile && attachedFile.name) || '',
+      sourcePreview: (attachedFile && attachedFile.preview) || ''
     };
+    if (attachedFile && !r.sourceFileName) r.sourceFileName = attachedFile.name || '';
+    if (attachedFile && !r.sourcePreview) r.sourcePreview = attachedFile.preview || '';
     const plDefs = [['매출액', 'sales'], ['매출원가', 'cogs'], ['판관비', 'sga'], ['영업이익', 'op'], ['영업외수익', 'nonOp'], ['이자비용', 'interest'], ['당기순이익', 'netInc']];
     const bsDefs = [['자산총계', 'assets'], ['(토지·건물)', 'landBldg'], ['부채총계', 'liab'], ['(차입금)', 'debt'], ['자본총계', 'equity']];
 
@@ -2359,6 +2341,12 @@ function openClientModal(existing) {
           <button class="icon-btn" id="mClose"><svg class="glyph"><use href="#glyph-x"></use></svg></button>
         </div>
         <div class="sheet-body">
+          ${r.sourceFileName ? `
+          <div class="photo-box">
+            <strong style="font-size:13px">첨부 자료: ${esc(r.sourceFileName)}</strong>
+            ${r.sourcePreview ? `<img class="photo-preview" src="${r.sourcePreview}" alt="크레탑 첨부 이미지">` : ``}
+            <div class="card-note">업체별 내용(일반 현황 · 3개년 실적 · 재무상태 · 8개 검토 항목 · 결론)은 보고서마다 완전히 따로 저장돼요. 업체별 보고서를 직접 입력·수정하고 인쇄·PDF / 단독 HTML로 저장하실 수 있어요.</div>
+          </div>` : ``}
           <div class="grid-2">
             <div class="field"><label>발행처</label><input class="input" id="ctIssuer" value="${esc(r.issuer)}"></div>
             <div class="field"><label>시행일</label><input class="input" type="date" id="ctDate" value="${esc(r.issueDate)}"></div>
@@ -2653,6 +2641,20 @@ function openClientModal(existing) {
       };
     });
 
+    const ctf = document.getElementById('cretopFileInput');
+    if (ctf) {
+      ctf.onchange = (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        if (f.type && f.type.startsWith('image/')) {
+          compressImageToDataUrl(f, (dataUrl) => {
+            openCretopModal(null, { name: f.name, preview: dataUrl });
+          });
+        } else {
+          openCretopModal(null, { name: f.name, preview: '' });
+        }
+      };
+    }
     const cs = document.getElementById('clientSearch');
     if (cs) {
       cs.oninput = () => {
@@ -2875,6 +2877,7 @@ function openClientModal(existing) {
   });
 })();
 </script>
+
 
 </body>
 </html>
