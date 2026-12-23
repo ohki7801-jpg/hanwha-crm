@@ -550,6 +550,7 @@
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <style>
   #auth-overlay {
     position: fixed; inset: 0; z-index: 9999;
@@ -1702,6 +1703,7 @@
   }
 
 
+
 function openClientModal(existing) {
     const c = existing || {
       id: uid('cli'), company: '', bizNo: '', ceo: '', phone: '', email: '',
@@ -2021,6 +2023,51 @@ function openClientModal(existing) {
     `);
     document.getElementById('mClose').onclick = closeModal;
     document.getElementById('mCancel').onclick = closeModal;
+    window._applyCretopAnalysis = function(rawText) {
+      const res = parseCretopTextAndAnalyze(rawText);
+      const setV = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = v; };
+      setV('ctComp', res.company);
+      setV('ctCeo', res.ceo);
+      setV('ctBizNo', res.bizNo);
+      setV('ctTaxType', res.taxType);
+      setV('ctOpen', res.openDate);
+      setV('ctAddr', res.address);
+      setV('ctInd', res.industry);
+      setV('ctEmp', res.employees);
+      setV('ctCert', res.certs);
+      [0,1,2].forEach(i => setV('ctY' + i, res.years[i]));
+      Object.keys(res.pl).forEach(k => res.pl[k].forEach((v, i) => {
+        const el = document.querySelector(`[data-pl="${k}"][data-i="${i}"]`);
+        if (el && v !== "") el.value = v;
+      }));
+      Object.keys(res.bs).forEach(k => res.bs[k].forEach((v, i) => {
+        const el = document.querySelector(`[data-bs="${k}"][data-i="${i}"]`);
+        if (el && v !== "") el.value = v;
+      }));
+      res.checks.forEach((ch, idx) => {
+        const t = document.querySelector(`[data-cht="${idx}"]`);
+        const b = document.querySelector(`[data-chb="${idx}"]`);
+        if (t) t.value = ch.title;
+        if (b) b.value = ch.body;
+      });
+      const concEl = document.getElementById('ctConc');
+      if (concEl) concEl.value = res.conclusion;
+      const chip = document.getElementById('ctSummaryChip');
+      if (chip) chip.textContent = res.summary ? ("핵심: " + res.summary) : "수치 확인 필요";
+      const badge = document.getElementById('ctAnalyzeBadge');
+      if (badge) { badge.textContent = "자동 분석 완료"; badge.className = "badge pos"; }
+      const st = document.getElementById('ctAnalyzeStatus');
+      if (st) st.innerHTML = `분석 완료! <strong>${esc(res.company || "상호 확인 필요")}</strong> · ${res.summary ? esc(res.summary) : "표 수치가 잘 안 읽혔다면 원문을 확인해 주세요."}`;
+      toast('회사 정보와 재무현황을 자동으로 분석해 채웠어요!');
+    };
+    const btnAn = document.getElementById('ctRunAnalyze');
+    if (btnAn) {
+      btnAn.onclick = () => {
+        const txt = (document.getElementById('ctRawText')?.value || '').trim();
+        if (!txt) { toast('분석할 크레탑 텍스트를 먼저 입력해 주세요.'); return; }
+        window._applyCretopAnalysis(txt);
+      };
+    }
     if (existing) {
       document.getElementById('sDel').onclick = () => {
         deleteSchedule(existing.id);
@@ -2312,7 +2359,290 @@ function openClientModal(existing) {
     render();
   }
 
-  function openCretopModal(existing, attachedFile) {
+
+  function parseNumToken(s) {
+    if (!s) return null;
+    let t = String(s).replace(/[,원\s]/g, "").replace(/[−–—]/g, "-");
+    if (/^\(([\d.]+)\)$/.test(t)) t = "-" + t.slice(1, -1);
+    if (!/^-?\d+(\.\d+)?$/.test(t)) return null;
+    const v = parseFloat(t);
+    return isFinite(v) ? v : null;
+  }
+
+  function detectUnitDivisor(text) {
+    if (/단위\s*[:\s]*원\b(?!\s*천|\s*백)/.test(text) && !/백만원|천원/.test(text.slice(0, 600))) return 1000000;
+    if (/단위\s*[:\s]*천\s*원|\(천원\)/.test(text)) return 1000;
+    if (/단위\s*[:\s]*백\s*만\s*원|\(백만원\)/.test(text)) return 1;
+    return 1;
+  }
+
+  function extractRowNums(text, patterns, divisor) {
+    const lines = text.split(/\r?\n/);
+    for (const pat of patterns) {
+      for (const line of lines) {
+        if (!pat.test(line)) continue;
+        const after = line.replace(pat, " ");
+        const toks = after.match(/\(?-?\d{1,3}(?:,\d{3})+(?:\.\d+)?\)?|\(?-?\d+(?:\.\d+)?\)?/g) || [];
+        const nums = toks.map(parseNumToken).filter(v => v !== null && Math.abs(v) < 1e14);
+        // Filter out obvious years (1990..2035) if there are more numbers
+        const filtered = nums.filter(v => !(nums.length > 3 && v >= 1995 && v <= 2035 && Number.isInteger(v)));
+        const pick = filtered.length >= 3 ? filtered.slice(-3) : filtered;
+        if (pick.length > 0) {
+          const out = ["", "", ""];
+          const offset = 3 - pick.length;
+          pick.forEach((v, i) => {
+            const m = divisor > 1 ? Math.round((v / divisor) * 10) / 10 : Math.round(v * 10) / 10;
+            out[offset + i] = String(m);
+          });
+          return out;
+        }
+      }
+    }
+    return ["", "", ""];
+  }
+
+  function analyzeFinancials(years, pl, bs, meta) {
+    const n = (arr, i) => {
+      const v = parseNumToken(arr && arr[i]);
+      return v === null ? null : v;
+    };
+    const sales = [0,1,2].map(i => n(pl.sales, i));
+    const op = [0,1,2].map(i => n(pl.op, i));
+    const sga = [0,1,2].map(i => n(pl.sga, i));
+    const interest = [0,1,2].map(i => n(pl.interest, i));
+    const netInc = [0,1,2].map(i => n(pl.netInc, i));
+    const assets = [0,1,2].map(i => n(bs.assets, i));
+    const landBldg = [0,1,2].map(i => n(bs.landBldg, i));
+    const liab = [0,1,2].map(i => n(bs.liab, i));
+    const debt = [0,1,2].map(i => n(bs.debt, i));
+    const equity = [0,1,2].map(i => n(bs.equity, i));
+
+    const latestIdx = [2,1,0].find(i => sales[i] !== null || assets[i] !== null) ?? 2;
+    const prevIdx = latestIdx > 0 ? latestIdx - 1 : -1;
+    const yL = years[latestIdx] || "최근";
+
+    const fmtPct = (v) => (v !== null && isFinite(v)) ? (v.toFixed(1) + "%") : "-";
+    const fmtM = (v) => (v !== null && isFinite(v)) ? (Math.round(v).toLocaleString("ko-KR") + "백만원") : "-";
+
+    const salesGrowth = (prevIdx >= 0 && sales[prevIdx] && sales[latestIdx] !== null)
+      ? ((sales[latestIdx] - sales[prevIdx]) / Math.abs(sales[prevIdx])) * 100 : null;
+    const opMargin = (sales[latestIdx] && op[latestIdx] !== null)
+      ? (op[latestIdx] / sales[latestIdx]) * 100 : null;
+    const sgaRatio = (sales[latestIdx] && sga[latestIdx] !== null)
+      ? (sga[latestIdx] / sales[latestIdx]) * 100 : null;
+    const debtRatio = (equity[latestIdx] && equity[latestIdx] > 0 && liab[latestIdx] !== null)
+      ? (liab[latestIdx] / equity[latestIdx]) * 100 : null;
+    const borrowDep = (assets[latestIdx] && assets[latestIdx] > 0 && debt[latestIdx] !== null)
+      ? (debt[latestIdx] / assets[latestIdx]) * 100 : null;
+    const intCov = (interest[latestIdx] && interest[latestIdx] > 0 && op[latestIdx] !== null)
+      ? (op[latestIdx] / interest[latestIdx]) : null;
+
+    const metricsSummary = [];
+    if (sales[latestIdx] !== null) metricsSummary.push(`${yL} 매출 ${fmtM(sales[latestIdx])}` + (salesGrowth !== null ? `(전년비 ${salesGrowth >= 0 ? "+" : ""}${fmtPct(salesGrowth)})` : ""));
+    if (op[latestIdx] !== null) metricsSummary.push(`영업이익 ${fmtM(op[latestIdx])}` + (opMargin !== null ? `(이익률 ${fmtPct(opMargin)})` : ""));
+    if (netInc[latestIdx] !== null) metricsSummary.push(`당기순이익 ${fmtM(netInc[latestIdx])}`);
+    if (debtRatio !== null) metricsSummary.push(`부채비율 ${fmtPct(debtRatio)}`);
+    if (borrowDep !== null) metricsSummary.push(`차입금의존도 ${fmtPct(borrowDep)}`);
+    if (intCov !== null) metricsSummary.push(`이자보상배율 ${intCov.toFixed(2)}배`);
+
+    const isCorp = /법인/.test(meta.taxType || "");
+    const checks = [
+      {
+        title: "성실신고확인 / 신고유형 점검",
+        body: isCorp
+          ? `법인사업자 기준 매출 ${fmtM(sales[latestIdx])} 수준으로 외부조정·결산 적정성 및 직전 연도 세무조정계산서 점검이 필요함.`
+          : `개인사업자 기준 업종별 성실신고확인 대상 매출 기준 초과 여부를 확인하고, 기준 초과 시 법인전환 실익을 비교함.`
+      },
+      {
+        title: "연구인력개발비 세액공제",
+        body: /연구소|전담부서|벤처|이노비즈|특허/.test(meta.certs || "")
+          ? `확인된 인증(${meta.certs}) 기준으로 연구·인력개발비 세액공제(신성장·일반) 누락 여부를 직전 신고서와 대조 검토함.`
+          : `경상개발비·기술인력 인건비 발생 여부 및 연구전담부서·기업부설연구소 설립 가능 여부를 확인해 세액공제 적용을 검토함.`
+      },
+      {
+        title: "중소기업 특별세액감면 및 통합고용세액공제",
+        body: meta.employees
+          ? `상시근로자(${meta.employees}) 추이 대비 통합고용세액공제 및 업종(${meta.industry || "미상"})·소재지 기준 특별세액감면 적용 가능 여부를 검토함.`
+          : `업종(${meta.industry || "미상"})·소재지 감면율과 상시근로자 증가분에 따른 통합고용세액공제 누락 여부를 점검함.`
+      },
+      {
+        title: "정부지원금 및 영업외수익 처리",
+        body: `영업외수익 내 국고보조금·지원금의 성격을 구분하고, 자산 취득 지원금의 일시상각충당금 등 과세이연 가능 여부를 확인함.`
+      },
+      {
+        title: "차입금과 가지급금(초과인출금) 리스크",
+        body: (debtRatio !== null && debtRatio >= 200) || (intCov !== null && intCov < 1)
+          ? `부채비율 ${fmtPct(debtRatio)}, 차입금의존도 ${fmtPct(borrowDep)}, 이자보상배율 ${intCov !== null ? intCov.toFixed(2) + "배" : "-"}로 재무부담이 높은 구간임. 상환 구조·신용등급 관리와 가지급금(초과인출금) 인정이자 점검이 시급함.`
+          : `부채비율 ${fmtPct(debtRatio)}, 차입금의존도 ${fmtPct(borrowDep)} 수준이며, 대표자 가지급금·가수금 및 차입금 이자비용 손금산입 적정성을 함께 점검함.`
+      },
+      {
+        title: "감가상각 및 유형자산(토지·건물)",
+        body: landBldg[latestIdx] !== null && landBldg[latestIdx] > 0
+          ? `토지·건물 장부가액 약 ${fmtM(landBldg[latestIdx])} 확인됨. 감가상각비 계상 적정성 및 향후 법인 부동산 매입·승계 시 취득·보유·양도 세율 구간을 검토함.`
+          : `보유 유형자산의 감가상각 한도 및 미상각 잔액 현황을 결산서 기준으로 점검함.`
+      },
+      {
+        title: "정관정비 · 임원보수 · 퇴직금 · 이익소각",
+        body: (netInc[latestIdx] !== null && netInc[latestIdx] > 0) || (equity[latestIdx] !== null && equity[latestIdx] > 0)
+          ? `${yL} 당기순이익 ${fmtM(netInc[latestIdx])} · 자본총계 ${fmtM(equity[latestIdx])} 기준으로 임원 보수·퇴직금·유족보상금 지급규정 정비와 배당·이익소각·비상장주식 가치평가를 통한 자본환원 전략을 설계함.`
+          : `향후 이익 누적 및 승계·M&A에 대비해 임원 보수·퇴직금·유족보상금 정관 정비(2026 표준안 기준) 및 주주-임원 역할 구분을 선제 점검함.`
+      },
+      {
+        title: "거래처 집중 및 매출채권·수익성 관리",
+        body: sgaRatio !== null
+          ? `판관비율 ${fmtPct(sgaRatio)} · 영업이익률 ${fmtPct(opMargin)} 수준임. 상위 거래처 매출 집중도와 매출채권 회수 기간, 대손상각비 증빙을 점검함.`
+          : `상위 거래처 의존도 및 매출채권 회수 현황, 판관비 구성 내역을 확인해 수익성 개선 포인트를 도출함.`
+      }
+    ];
+
+    const conc = [];
+    conc.push(`1) 핵심 지표: ${metricsSummary.length ? metricsSummary.join(" / ") : "추출된 재무 수치 확인 후 보완 필요"}.`);
+    if (salesGrowth !== null && salesGrowth > 0 && opMargin !== null && opMargin < 5) {
+      conc.push(`2) 수익성 진단: 매출은 전년 대비 +${fmtPct(salesGrowth)} 성장했으나 영업이익률이 ${fmtPct(opMargin)}로 낮아 원가·판관비·이자비용 구조 점검이 우선임.`);
+    } else if (debtRatio !== null && debtRatio >= 200) {
+      conc.push(`2) 재무안정성 진단: 부채비율이 ${fmtPct(debtRatio)}로 높아 신용등급·차입금 만기 및 가지급금 정리를 먼저 진행하는 것이 유리함.`);
+    } else {
+      conc.push(`2) 세무·재무 진단: 직전 연도 세무조정계산서 기준으로 세액공제·감면 누락 여부와 차입금·가지급금 현황을 먼저 점검함.`);
+    }
+    conc.push(`3) 컨설팅 방향: 정관(임원보수·퇴직금·유족보상금) 정비와 비상장주식 평가·자본환원(배당·이익소각) 로드맵을 다음 미팅에서 구체화함.`);
+
+    return { checks, conclusion: conc.join("\n"), summary: metricsSummary.join(" · ") };
+  }
+
+  function parseCretopTextAndAnalyze(rawText) {
+    const text = String(rawText || "");
+    const divisor = detectUnitDivisor(text);
+
+    const pick = (reList) => {
+      for (const re of reList) {
+        const m = text.match(re);
+        if (m && m[1]) return m[1].trim().replace(/\s{2,}/g, " ").slice(0, 120);
+      }
+      return "";
+    };
+
+    const company = pick([
+      /(?:기업명|상호|업체명|회사명)\s*[:\-]?\s*([^\n]{2,40})/,
+      /((?:\(주\)|㈜|주식회사)\s*[가-힣A-Za-z0-9·&\s]{1,25})/
+    ]);
+    const ceo = pick([/(?:대표자(?:명)?|대표이사)\s*[:\-]?\s*([가-힣A-Za-z\s]{2,15})/]);
+    const bizNo = pick([/(\d{3}-\d{2}-\d{5})/, /사업자(?:등록)?번호\s*[:\-]?\s*([\d\-]{10,14})/]);
+    const openDate = pick([/(?:설립일(?:자)?|개업일(?:자)?)\s*[:\-]?\s*(\d{4}[.\-/년\s]*\d{1,2}[.\-/월\s]*\d{1,2}\.?일?)/]);
+    const address = pick([/(?:소재지|주소|본점소재지)\s*[:\-]?\s*([^\n]{5,80})/]);
+    const industry = pick([/(?:업종|주요업종|표준산업분류)\s*[:\-]?\s*([^\n]{2,60})/]);
+    const employees = pick([/(?:종업원\s*수?|상시근로자|임직원\s*수?)\s*[:\-]?\s*(\d[\d,]*\s*명?)/]);
+    const taxType = /개인사업자/.test(text) ? "개인사업자" : (/법인|주식회사|㈜|\(주\)/.test(text) ? "법인사업자" : "법인사업자");
+    const certHits = [];
+    ["기업부설연구소","연구전담부서","벤처기업","이노비즈","메인비즈","특허","ISO"].forEach(k => { if (text.includes(k)) certHits.push(k); });
+
+    // Years detection (look for 3 consecutive 4-digit years like 2023 2024 2025)
+    const yearMatches = Array.from(new Set((text.match(/20[1-2]\d/g) || []).filter(y => Number(y) <= 2026))).sort();
+    const years = yearMatches.length >= 3 ? yearMatches.slice(-3) : ["2023", "2024", "2025"];
+
+    const pl = {
+      sales: extractRowNums(text, [/매\s*출\s*액/, /영업수익/], divisor),
+      cogs: extractRowNums(text, [/매\s*출\s*원\s*가/], divisor),
+      sga: extractRowNums(text, [/판\s*매\s*비?\s*와?\s*관\s*리\s*비/, /판\s*관\s*비/], divisor),
+      op: extractRowNums(text, [/영\s*업\s*이\s*익(?:\(손실\))?/], divisor),
+      nonOp: extractRowNums(text, [/영\s*업\s*외\s*수\s*익/], divisor),
+      interest: extractRowNums(text, [/이\s*자\s*비\s*용/], divisor),
+      netInc: extractRowNums(text, [/당\s*기\s*순\s*이\s*익(?:\(손실\))?/], divisor)
+    };
+    const bs = {
+      assets: extractRowNums(text, [/자\s*산\s*총\s*계/], divisor),
+      landBldg: extractRowNums(text, [/토지[·,\s]*건물/, /유\s*형\s*자\s*산/], divisor),
+      liab: extractRowNums(text, [/부\s*채\s*총\s*계/], divisor),
+      debt: extractRowNums(text, [/장[·\s]*단기\s*차입금/, /차\s*입\s*금\s*총\s*계/, /총\s*차입금/, /단\s*기\s*차\s*입\s*금/], divisor),
+      equity: extractRowNums(text, [/자\s*본\s*총\s*계/], divisor)
+    };
+
+    const meta = { company, ceo, bizNo, taxType, openDate, address, industry, employees, certs: certHits.join(", ") };
+    const analysis = analyzeFinancials(years, pl, bs, meta);
+    return { ...meta, years, pl, bs, ...analysis, unitDivisor: divisor };
+  }
+
+  
+  async function runCretopFileExtract(file) {
+    const st = document.getElementById("ctAnalyzeStatus");
+    const badge = document.getElementById("ctAnalyzeBadge");
+    const rawEl = document.getElementById("ctRawText");
+    const setStatus = (msg, bText, bCls) => {
+      if (st) st.innerHTML = msg;
+      if (badge && bText) { badge.textContent = bText; badge.className = "badge " + (bCls || ""); }
+    };
+    try {
+      let fullText = "";
+      if (file.type === "application/pdf" || /\.pdf$/i.test(file.name || "")) {
+        if (typeof pdfjsLib === "undefined") {
+          setStatus("PDF 읽기 모듈을 불러오지 못했어요. 새로고침 후 다시 시도해 주세요.", "오류", "neg");
+          return;
+        }
+        pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+        setStatus("PDF 파일을 여는 중…", "PDF 분석 중", "");
+        const buf = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+        const maxPages = Math.min(pdf.numPages, 8);
+        for (let pNum = 1; pNum <= maxPages; pNum++) {
+          setStatus(`PDF ${pNum}/${maxPages}쪽 텍스트 추출 중…`, "PDF 읽는 중", "");
+          const page = await pdf.getPage(pNum);
+          const tc = await page.getTextContent();
+          // Reconstruct lines by Y coordinate
+          const rows = new Map();
+          tc.items.forEach(it => {
+            if (!it.str || !it.str.trim()) return;
+            const y = Math.round(it.transform[5] / 4) * 4;
+            if (!rows.has(y)) rows.set(y, []);
+            rows.get(y).push({ x: it.transform[4], s: it.str });
+          });
+          const sortedY = Array.from(rows.keys()).sort((a, b) => b - a);
+          let pageText = sortedY.map(y => rows.get(y).sort((a, b) => a.x - b.x).map(i => i.s).join(" ")).join("\n");
+          // Scanned PDF fallback: OCR if page has almost no selectable text
+          if (pageText.replace(/\s+/g, "").length < 30 && typeof Tesseract !== "undefined") {
+            setStatus(`PDF ${pNum}/${maxPages}쪽 스캔 이미지 인식(OCR) 중…`, "OCR 분석 중", "");
+            const vp = page.getViewport({ scale: 1.7 });
+            const canvas = document.createElement("canvas");
+            canvas.width = vp.width; canvas.height = vp.height;
+            await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+            const res = await Tesseract.recognize(canvas.toDataURL("image/png"), "kor+eng");
+            pageText = (res && res.data && res.data.text) ? res.data.text : "";
+          }
+          fullText += "\n" + pageText;
+        }
+      } else if (file.type && file.type.startsWith("image/")) {
+        if (typeof Tesseract === "undefined") {
+          setStatus("이미지 인식(OCR) 모듈을 불러오지 못했어요.", "오류", "neg");
+          return;
+        }
+        setStatus("크레탑 이미지 글자 인식(OCR) 시작… (처음엔 약 10~20초)", "OCR 분석 중", "");
+        const res = await Tesseract.recognize(file, "kor+eng", {
+          logger: m => {
+            if (m.status === "recognizing text" && typeof m.progress === "number") {
+              setStatus(`크레탑 이미지 글자 인식 중… ${Math.round(m.progress * 100)}%`, "OCR 분석 중", "");
+            }
+          }
+        });
+        fullText = (res && res.data && res.data.text) ? res.data.text : "";
+      } else {
+        setStatus("PDF 또는 이미지(JPG/PNG) 파일을 올려 주세요.", "지원 안 됨", "neg");
+        return;
+      }
+
+      fullText = fullText.trim();
+      if (rawEl) rawEl.value = fullText;
+      if (!fullText) {
+        setStatus("글자를 찾지 못했어요. 선명한 사진이나 텍스트가 선택되는 PDF로 다시 올려 주세요.", "인식 없음", "neg");
+        return;
+      }
+      if (typeof window._applyCretopAnalysis === "function") {
+        window._applyCretopAnalysis(fullText);
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus("파일 분석 중 오류가 났어요: " + (err && err.message ? err.message : err), "오류", "neg");
+    }
+  }
+
+function openCretopModal(existing, attachedFile) {
     const r = existing ? JSON.parse(JSON.stringify(existing)) : {
       id: uid('ct'),
       issuer: MY_CARD.issuer,
@@ -2341,12 +2671,19 @@ function openClientModal(existing) {
           <button class="icon-btn" id="mClose"><svg class="glyph"><use href="#glyph-x"></use></svg></button>
         </div>
         <div class="sheet-body">
-          ${r.sourceFileName ? `
-          <div class="photo-box">
-            <strong style="font-size:13px">첨부 자료: ${esc(r.sourceFileName)}</strong>
+          <div class="photo-box" id="ctAnalyzeBox">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <strong style="font-size:13px">${r.sourceFileName ? `첨부 자료: ${esc(r.sourceFileName)}` : `크레탑 원문 텍스트 자동 분석`}</strong>
+              <span class="badge" id="ctAnalyzeBadge">자동 분석 준비</span>
+            </div>
             ${r.sourcePreview ? `<img class="photo-preview" src="${r.sourcePreview}" alt="크레탑 첨부 이미지">` : ``}
-            <div class="card-note">업체별 내용(일반 현황 · 3개년 실적 · 재무상태 · 8개 검토 항목 · 결론)은 보고서마다 완전히 따로 저장돼요. 업체별 보고서를 직접 입력·수정하고 인쇄·PDF / 단독 HTML로 저장하실 수 있어요.</div>
-          </div>` : ``}
+            <div id="ctAnalyzeStatus" class="card-note">PDF나 이미지를 올리면 <strong>자동으로 글자를 읽고 회사 정보 · 3개년 수치 · 비율 · 8개 검토 항목을 채워 드려요.</strong> 아래 원문을 수정한 뒤 다시 분석하실 수도 있어요.</div>
+            <textarea class="textarea" id="ctRawText" style="min-height:76px;font-size:12px" placeholder="크레탑 기업정보·손익계산서·재무상태표 텍스트를 붙여넣으면 자동으로 읽고 분석해요.">${esc(r.rawText || )}</textarea>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn primary sm" id="ctRunAnalyze">재무현황 자동 분석</button>
+              <span class="muted" style="font-size:11.5px" id="ctSummaryChip"></span>
+            </div>
+          </div>
           <div class="grid-2">
             <div class="field"><label>발행처</label><input class="input" id="ctIssuer" value="${esc(r.issuer)}"></div>
             <div class="field"><label>시행일</label><input class="input" type="date" id="ctDate" value="${esc(r.issueDate)}"></div>
@@ -2456,7 +2793,8 @@ function openClientModal(existing) {
           document.getElementById('ctY2').value.trim() || '2025'
         ],
         pl, bs, checks,
-        conclusion: document.getElementById('ctConc').value.trim()
+        conclusion: document.getElementById('ctConc').value.trim(),
+        rawText: (document.getElementById('ctRawText')?.value || '').trim()
       };
       saveCretopReport(saved);
       closeModal(); toast('세무·재무 보고서를 저장했어요!'); render();
@@ -2649,9 +2987,11 @@ function openClientModal(existing) {
         if (f.type && f.type.startsWith('image/')) {
           compressImageToDataUrl(f, (dataUrl) => {
             openCretopModal(null, { name: f.name, preview: dataUrl });
+            runCretopFileExtract(f);
           });
         } else {
           openCretopModal(null, { name: f.name, preview: '' });
+          runCretopFileExtract(f);
         }
       };
     }
@@ -2877,6 +3217,7 @@ function openClientModal(existing) {
   });
 })();
 </script>
+
 
 
 </body>
